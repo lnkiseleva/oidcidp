@@ -128,6 +128,11 @@ func TestAdministratorLifecycle(t *testing.T) {
 	sqlExec(t, direct, "UPDATE accounts SET role = 'user'")
 	exchange(t, handler, request, http.StatusForbidden)
 	exchange(t, handler, post("/login", loginFields, loginCSRF), http.StatusForbidden)
+	newUserFields := url.Values{"username": {"forbidden"}, "password": {"temporary"}, "csrf": {loginCSRF.Value}}
+	exchange(t, handler, post("/admin/users", newUserFields, session, loginCSRF), http.StatusForbidden)
+	if _, err := db.AccountByUsername(t.Context(), "forbidden"); !errors.Is(err, store.ErrAccountNotFound) {
+		t.Fatal("a session without administrator rights created a user")
+	}
 	sqlExec(t, direct, "UPDATE accounts SET role = 'admin'")
 
 	if err := db.Close(); err != nil {
@@ -147,6 +152,93 @@ func TestAdministratorLifecycle(t *testing.T) {
 		if strings.Contains(logs.String(), secret) {
 			t.Error("an authentication secret or database error was written to the log")
 		}
+	}
+}
+
+func TestAdministratorCreatesUserAccounts(t *testing.T) {
+	for _, mode := range []string{"memory", "sqlite"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			var storage Storage = &store.Memory{}
+			if mode == "sqlite" {
+				db := openTestStore(t, dir)
+				defer db.Close()
+				storage = db
+			}
+			const admin, adminPassword = "operator", "administrator password"
+			const username, temporaryPassword = "<new-user>", "temporary password"
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			if err := storage.CreateInitialAdmin(t.Context(), admin, password.Hash(adminPassword)); err != nil {
+				t.Fatal(err)
+			}
+			handler := New(storage, Bootstrap{}, false, logger)
+			signIn := func(handler http.Handler) *http.Cookie {
+				login := exchange(t, handler, httptest.NewRequest(http.MethodGet, "/login", nil), http.StatusOK)
+				csrf := assertFormToken(t, login, csrfCookie, false)
+				fields := url.Values{"username": {admin}, "password": {adminPassword}, "csrf": {csrf.Value}}
+				signedIn := exchange(t, handler, post("/login", fields, csrf), http.StatusSeeOther)
+				return responseCookie(t, signedIn, sessionCookie, false)
+			}
+			adminPage := func(handler http.Handler, path string, session *http.Cookie) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodGet, path, nil)
+				request.AddCookie(session)
+				return exchange(t, handler, request, http.StatusOK)
+			}
+			session := signIn(handler)
+			csrf := assertFormToken(t, adminPage(handler, "/admin", session), csrfCookie, false)
+			fields := url.Values{"username": {username}, "password": {temporaryPassword}, "csrf": {csrf.Value}}
+			exchange(t, handler, post("/admin/users", fields, csrf), http.StatusSeeOther)
+			exchange(t, handler, post("/admin/users", fields, session), http.StatusForbidden)
+			fields.Set("username", "")
+			exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusBadRequest)
+			fields.Set("username", "\xff")
+			exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusBadRequest)
+			fields.Set("username", username)
+			fields.Set("password", "")
+			exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusBadRequest)
+			if names, err := storage.ListUsernames(t.Context()); err != nil || len(names) != 0 {
+				t.Fatalf("rejected requests created users: %v, %v", names, err)
+			}
+
+			fields.Set("password", temporaryPassword)
+			created := exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusSeeOther)
+			body := adminPage(handler, created.Header().Get("Location"), session).Body.String()
+			if !strings.Contains(body, "User account created.") || !strings.Contains(body, "<li>&lt;new-user&gt;</li>") {
+				t.Fatal("creation confirmation or escaped username missing")
+			}
+			account, err := storage.AccountByUsername(t.Context(), username)
+			if err != nil || account.ID == "" || account.Role != store.RoleUser || !account.MustChangePassword {
+				t.Fatalf("unexpected stored user metadata: %v", err)
+			}
+			if valid, err := password.Verify(temporaryPassword, account.PasswordHash); !valid || err != nil {
+				t.Fatalf("temporary password hash did not verify: %v", err)
+			}
+			if strings.Contains(body, temporaryPassword) || strings.Contains(body, account.PasswordHash) ||
+				strings.Contains(logs.String(), temporaryPassword) || strings.Contains(logs.String(), account.PasswordHash) {
+				t.Fatal("temporary credential exposed")
+			}
+			fields.Set("password", "replacement password")
+			exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusConflict)
+			fields.Set("username", admin)
+			exchange(t, handler, post("/admin/users", fields, csrf, session), http.StatusConflict)
+			unchanged, err := storage.AccountByUsername(t.Context(), username)
+			if err != nil || unchanged != account {
+				t.Fatalf("duplicate request changed the original account: %v", err)
+			}
+			if mode == "sqlite" {
+				if err := storage.(*store.Store).Close(); err != nil {
+					t.Fatal(err)
+				}
+				reopened := openTestStore(t, dir)
+				defer reopened.Close()
+				restarted := New(reopened, Bootstrap{}, false, logger)
+				body := adminPage(restarted, "/admin", signIn(restarted)).Body.String()
+				if !strings.Contains(body, "<li>&lt;new-user&gt;</li>") {
+					t.Fatal("created username missing after restart")
+				}
+			}
+		})
 	}
 }
 
