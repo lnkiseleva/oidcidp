@@ -1,0 +1,48 @@
+{{define "start"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · OIDC IdP</title>
+</head>
+<body>
+<main>
+  <h1>{{.Title}}</h1>
+  {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+{{end}}
+{{define "end"}}
+</main>
+</body>
+</html>
+{{end}}
+{{define "setup"}}
+{{template "start" .}}
+  <form action="/setup" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="password">Confirm the initial administrator password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" required>
+    <button type="submit">Create administrator</button>
+  </form>
+{{template "end" .}}
+{{end}}
+{{define "login"}}
+{{template "start" .}}
+  <form action="/login" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p>
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required>
+    </p>
+    <p>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </p>
+    <button type="submit">Sign in</button>
+  </form>
+{{template "end" .}}
+{{end}}
+{{define "admin"}}
+{{template "start" .}}
+  <p>Signed in as <strong>{{.Username}}</strong>.</p>
+{{template "end" .}}
+{{end}}
