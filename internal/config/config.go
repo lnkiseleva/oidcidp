@@ -76,10 +76,14 @@ func Load(path string) (Config, error) {
 }
 
 func decode(data []byte) (Config, error) {
-	cfg := Config{ListenAddress: "127.0.0.1:8080"}
+	cfg := Config{Storage: StorageMemory, ListenAddress: "127.0.0.1:8080"}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil || len(document.Content) != 1 ||
+	err := decoder.Decode(&document)
+	if err == io.EOF {
+		return cfg, nil
+	}
+	if err != nil || len(document.Content) != 1 ||
 		document.Content[0].Kind != yaml.MappingNode {
 		return Config{}, errors.New("configuration must contain a YAML mapping")
 	}
@@ -127,12 +131,9 @@ func decode(data []byte) (Config, error) {
 		}
 		*dest = value.Value
 	}
-	if !seen["storage"] {
-		// Existing configurations selected SQLite by supplying a data directory.
-		cfg.Storage = StorageMemory
-		if seen["dataDir"] {
-			cfg.Storage = StorageSQLite
-		}
+	// Existing configurations selected SQLite by supplying a data directory.
+	if !seen["storage"] && seen["dataDir"] {
+		cfg.Storage = StorageSQLite
 	}
 	switch cfg.Storage {
 	case StorageMemory:

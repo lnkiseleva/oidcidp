@@ -50,21 +50,32 @@ func TestRunRequiresBootstrapSettingsOnCleanInstallation(t *testing.T) {
 }
 
 func TestRunDefaultMemoryRequiresBootstrapWithoutCreatingDatabase(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "oidcidp.yaml")
-	if err := os.WriteFile(path, []byte("startAdminUsername: operator\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := run(t.Context(), []string{"-config", path}, logger)
-	if err == nil || !strings.Contains(err.Error(), "startAdminPassword") {
-		t.Fatalf("expected the bootstrap password diagnostic, got %v", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
-		t.Fatal("memory startup created files next to the configuration")
+	for _, test := range []struct{ name, cfg, field string }{
+		{"empty file", "", "startAdminUsername"},
+		{"whitespace only", "  \n\n", "startAdminUsername"},
+		{"comments only", "# Configure the first administrator\n", "startAdminUsername"},
+		{"missing password", "startAdminUsername: operator\n", "startAdminPassword"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "oidcidp.yaml")
+			if err := os.WriteFile(path, []byte(test.cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			err := run(ctx, []string{"-config", path}, logger)
+			if err == nil || !strings.Contains(err.Error(), test.field) {
+				t.Fatalf("expected the bootstrap diagnostic for %s, got %v", test.field, err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+				t.Fatal("memory startup created files next to the configuration")
+			}
+		})
 	}
 }
