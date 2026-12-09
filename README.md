@@ -31,6 +31,10 @@ Easy to use oidc identity provider for developers
 
 The default `memory` storage resets on restart. Keep both setup settings in the YAML file to create the administrator after each restart.
 
+### Create a user account
+
+Sign in as the administrator. On the Administration page, enter a unique username and a temporary password, then select **Create user**. Check that the username appears under **Users** and share the username and temporary password with the user through a secure channel. User sign-in and changing the temporary password at first sign-in are planned for the next milestone.
+
 ### Keep data between runs
 
 To use SQLite, change `storage` and add `dataDir` to the same YAML file before running setup.

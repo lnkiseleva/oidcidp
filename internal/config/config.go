@@ -23,12 +23,12 @@ const (
 )
 
 type Config struct {
-	Storage            string
-	DataDir            string
-	ListenAddress      string
-	SecureCookies      bool
-	StartAdminUsername string
-	StartAdminPassword string
+	Storage            string `json:"storage" yaml:"storage"`
+	DataDir            string `json:"dataDir" yaml:"dataDir"`
+	ListenAddress      string `json:"listenAddress" yaml:"listenAddress"`
+	SecureCookies      bool   `json:"secureCookies" yaml:"secureCookies"`
+	StartAdminUsername string `json:"startAdminUsername" yaml:"startAdminUsername"`
+	StartAdminPassword string `json:"-" yaml:"startAdminPassword"`
 }
 
 func Load(path string) (Config, error) {

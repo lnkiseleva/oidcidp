@@ -10,7 +10,9 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"oidcidp/internal/config"
 	"oidcidp/internal/password"
@@ -39,6 +41,8 @@ type Storage interface {
 	CreateInitialAdmin(ctx context.Context, username, passwordHash string) error
 	AccountByUsername(context.Context, string) (store.Account, error)
 	AdminByID(context.Context, string) (string, error)
+	CreateUser(ctx context.Context, username, passwordHash string) error
+	ListUsernames(context.Context) ([]string, error)
 }
 
 type application struct {
@@ -68,6 +72,7 @@ func New(storage Storage, bootstrap Bootstrap, secureCookies bool, logger *slog.
 	mux.HandleFunc("GET /login", app.login)
 	mux.HandleFunc("POST /login", app.login)
 	mux.HandleFunc("GET /admin", app.admin)
+	mux.HandleFunc("POST /admin/users", app.admin)
 
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +219,57 @@ func (app *application) admin(w http.ResponseWriter, r *http.Request) {
 		app.internalError(w, "read administrator account")
 		return
 	}
-	render(w, "admin", page{Title: "Administration", Username: username}, http.StatusOK)
+	if r.Method == http.MethodPost {
+		app.createUser(w, r, username)
+		return
+	}
+	app.renderAdmin(w, r, username, "", r.URL.Query().Get("user-created") == "1", http.StatusOK)
+}
+
+func (app *application) createUser(w http.ResponseWriter, r *http.Request, adminUsername string) {
+	if !app.parseForm(w, r) {
+		return
+	}
+	username, plain := r.PostForm.Get("username"), r.PostForm.Get("password")
+	if !validUserField(username, config.MaxUsernameBytes) {
+		app.renderAdmin(w, r, adminUsername, "Enter a username of up to 256 bytes on a single line.", false, http.StatusBadRequest)
+		return
+	}
+	if !validUserField(plain, config.MaxPasswordBytes) {
+		app.renderAdmin(w, r, adminUsername, "Enter a temporary password of up to 1024 bytes on a single line.", false, http.StatusBadRequest)
+		return
+	}
+	if !app.acquireHashSlot(w) {
+		return
+	}
+	hash := password.Hash(plain)
+	app.releaseHashSlot()
+	if err := app.storage.CreateUser(r.Context(), username, hash); err != nil {
+		if errors.Is(err, store.ErrUsernameTaken) {
+			app.renderAdmin(w, r, adminUsername, "That username is already in use.", false, http.StatusConflict)
+			return
+		}
+		app.internalError(w, "create user account")
+		return
+	}
+	http.Redirect(w, r, "/admin?user-created=1", http.StatusSeeOther)
+}
+
+func validUserField(value string, maxBytes int) bool {
+	return len(value) <= maxBytes && utf8.ValidString(value) &&
+		strings.TrimSpace(value) != "" && !strings.ContainsAny(value, "\r\n\x00")
+}
+
+func (app *application) renderAdmin(w http.ResponseWriter, r *http.Request, username, message string, created bool, status int) {
+	usernames, err := app.storage.ListUsernames(r.Context())
+	if err != nil {
+		app.internalError(w, "list user accounts")
+		return
+	}
+	render(w, "admin", page{
+		Title: "Administration", Username: username, Error: message,
+		CSRF: app.formToken(w, r), Usernames: usernames, UserCreated: created,
+	}, status)
 }
 
 func (app *application) parseForm(w http.ResponseWriter, r *http.Request) bool {
@@ -302,19 +357,25 @@ func (app *application) setCookie(w http.ResponseWriter, r *http.Request, name, 
 }
 
 type page struct {
-	Title    string
-	Error    string
-	CSRF     string
-	Username string
+	Title       string
+	Error       string
+	CSRF        string
+	Username    string
+	Usernames   []string
+	UserCreated bool
 }
 
 func (app *application) renderForm(w http.ResponseWriter, r *http.Request, name, title, message string, status int) {
+	render(w, name, page{Title: title, Error: message, CSRF: app.formToken(w, r)}, status)
+}
+
+func (app *application) formToken(w http.ResponseWriter, r *http.Request) string {
 	token := app.readCookie(r, csrfCookie)
 	if token == "" {
 		token = newToken()
 		app.setCookie(w, r, csrfCookie, token, 0)
 	}
-	render(w, name, page{Title: title, Error: message, CSRF: token}, status)
+	return token
 }
 
 func render(w http.ResponseWriter, name string, data page, status int) {
