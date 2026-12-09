@@ -58,18 +58,19 @@ func TestMigrationRollbackAndRecovery(t *testing.T) {
 			t.Fatalf("unexpected mode for %s: %v", filepath.Base(name), err)
 		}
 	}
-	assertQueryInt(t, s.db, "PRAGMA user_version", 1)
+	version := len(migrations)
+	assertQueryInt(t, s.db, "PRAGMA user_version", version)
 	assertQueryInt(t, s.db, "PRAGMA foreign_keys", 1)
 	broken := "CREATE TABLE later (id INTEGER); INSERT INTO missing VALUES (1);"
-	if err := applyMigration(t.Context(), s.db, 2, broken); err == nil {
+	if err := applyMigration(t.Context(), s.db, version+1, broken); err == nil {
 		t.Fatal("invalid migration succeeded")
 	}
-	assertQueryInt(t, s.db, "PRAGMA user_version", 1)
+	assertQueryInt(t, s.db, "PRAGMA user_version", version)
 	assertQueryInt(t, s.db, "SELECT count(*) FROM sqlite_schema WHERE name = 'later'", 0)
-	if err := applyMigration(t.Context(), s.db, 2, "CREATE TABLE later (id INTEGER);"); err != nil {
+	if err := applyMigration(t.Context(), s.db, version+1, "CREATE TABLE later (id INTEGER);"); err != nil {
 		t.Fatal(err)
 	}
-	assertQueryInt(t, s.db, "PRAGMA user_version", 2)
+	assertQueryInt(t, s.db, "PRAGMA user_version", version+1)
 	assertQueryInt(t, s.db, "SELECT count(*) FROM sqlite_schema WHERE name = 'later'", 1)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -77,6 +78,44 @@ func TestMigrationRollbackAndRecovery(t *testing.T) {
 	if newer, err := Open(t.Context(), dir); err == nil {
 		newer.Close()
 		t.Error("started against an unsupported newer schema")
+	}
+}
+
+func TestUpgradePreservesInitialAdministrator(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, dbFilename)
+	if err := prepareDatabaseFile(path); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldDB.Close()
+	if err := migrate(t.Context(), oldDB, migrations[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Store{db: oldDB}).CreateInitialAdmin(t.Context(), "operator", "old-admin-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	admin, err := upgraded.AccountByUsername(t.Context(), "operator")
+	if err != nil || admin.ID == "" || admin.Role != RoleAdmin || admin.PasswordHash != "old-admin-hash" || admin.MustChangePassword {
+		t.Fatalf("unexpected migrated administrator: %+v, %v", admin, err)
+	}
+	if complete, err := upgraded.SetupComplete(t.Context()); !complete || err != nil {
+		t.Fatalf("setup state changed on upgrade: %t, %v", complete, err)
 	}
 }
 

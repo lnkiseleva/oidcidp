@@ -18,27 +18,30 @@ import (
 const (
 	dbFilename = "oidcidp.db"
 	RoleAdmin  = "admin"
+	RoleUser   = "user"
 )
 
 var (
 	ErrSetupClosed     = errors.New("initial setup is already complete")
 	ErrAccountNotFound = errors.New("account not found")
+	ErrUsernameTaken   = errors.New("username already in use")
 )
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrations = []string{"migrations/001_initial.sql"}
+var migrations = []string{"migrations/001_initial.sql", "migrations/002_user_password_state.sql"}
 
 type Store struct {
 	db *sql.DB
 }
 
 type Account struct {
-	ID           string
-	Username     string
-	Role         string
-	PasswordHash string
+	ID                 string `json:"id" yaml:"id"`
+	Username           string `json:"username" yaml:"username"`
+	Role               string `json:"role" yaml:"role"`
+	PasswordHash       string `json:"-" yaml:"-"`
+	MustChangePassword bool   `json:"mustChangePassword" yaml:"mustChangePassword"`
 }
 
 func Open(ctx context.Context, dataDir string) (*Store, error) {
@@ -163,12 +166,47 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, passwordHash s
 
 func (s *Store) AccountByUsername(ctx context.Context, username string) (Account, error) {
 	var account Account
-	err := s.db.QueryRowContext(ctx, "SELECT id, username, role, password_hash FROM accounts WHERE username = ?", username).
-		Scan(&account.ID, &account.Username, &account.Role, &account.PasswordHash)
+	err := s.db.QueryRowContext(ctx, "SELECT id, username, role, password_hash, must_change_password FROM accounts WHERE username = ?", username).
+		Scan(&account.ID, &account.Username, &account.Role, &account.PasswordHash, &account.MustChangePassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Account{}, ErrAccountNotFound
 	}
 	return account, err
+}
+
+func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) error {
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO accounts (id, username, role, password_hash, must_change_password)
+		VALUES (?, ?, ?, ?, 1)
+		ON CONFLICT (username) DO NOTHING`, rand.Text(), username, RoleUser, passwordHash)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrUsernameTaken
+	}
+	return nil
+}
+
+func (s *Store) ListUsernames(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT username FROM accounts WHERE role = ? ORDER BY username", RoleUser)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var usernames []string
+	for rows.Next() {
+		var username string
+		if err := rows.Scan(&username); err != nil {
+			return nil, err
+		}
+		usernames = append(usernames, username)
+	}
+	return usernames, rows.Err()
 }
 
 func (s *Store) AdminByID(ctx context.Context, id string) (string, error) {
